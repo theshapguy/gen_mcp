@@ -162,7 +162,6 @@ defmodule GenMCP.SessionController.Token do
   To keep the `Mcp-Session-Id` header small the sealed payload is a pruned
   tuple, not the whole `initialize` params — `clientInfo` is unbounded, since it
   may carry descriptions and icon data URIs.
-  Large extension settings can push the session ID over HTTP header limits.
   """
 
   @behaviour GenMCP.SessionController
