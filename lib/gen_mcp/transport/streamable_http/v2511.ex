@@ -434,10 +434,11 @@ defmodule GenMCP.Transport.StreamableHTTP.V2511.Impl do
   # The shim cannot serve server-initiated features like elicitation.
   defp put_client_extensions(session, %{"capabilities" => %{"extensions" => extensions}})
        when is_map(extensions) do
-    valid = Map.filter(extensions, fn {key, value} -> is_binary(key) and is_map(value) end)
+    valid_extensions =
+      Map.filter(extensions, fn {key, value} -> is_binary(key) and is_map(value) end)
 
-    if map_size(valid) > 0 do
-      Map.put(session, :client_extensions, valid)
+    if map_size(valid_extensions) > 0 do
+      Map.put(session, :client_extensions, valid_extensions)
     else
       session
     end
