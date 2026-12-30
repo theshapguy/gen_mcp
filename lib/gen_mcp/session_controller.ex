@@ -162,7 +162,7 @@ defmodule GenMCP.SessionController.Token do
   To keep the `Mcp-Session-Id` header small the sealed payload is a pruned
   tuple, not the whole `initialize` params — `clientInfo` is unbounded, since it
   may carry descriptions and icon data URIs.
-  The token omits extensions whose combined serialized size exceeds 1024 bytes.
+  Large extension settings can push the session ID over HTTP header limits.
   """
 
   @behaviour GenMCP.SessionController
@@ -176,7 +176,6 @@ defmodule GenMCP.SessionController.Token do
   @purpose {:session, "v2511"}
   @layout 1
   @layout_with_extensions 2
-  @max_extensions_bytes 1024
 
   # A session spans a whole client conversation, so `GenMCP.Token`'s 20 minute
   # default — sized for a pagination cursor replayed within one listing — would
@@ -199,8 +198,7 @@ defmodule GenMCP.SessionController.Token do
     extensions = session[:client_extensions]
 
     payload =
-      if is_map(extensions) and map_size(extensions) > 0 and
-           :erlang.external_size(extensions) <= @max_extensions_bytes do
+      if is_map(extensions) and map_size(extensions) > 0 do
         {@layout_with_extensions, protocol_version, client_name, client_version, extensions}
       else
         {@layout, protocol_version, client_name, client_version}

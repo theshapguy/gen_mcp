@@ -261,10 +261,8 @@ defmodule GenMCP.V2511CompatTest do
       assert {:ok, ^session} = SessionController.fetch(default, id, conn)
     end
 
-    test "empty, invalid or oversized extensions keep the v1 session token" do
-      oversized = %{"example.com/huge" => %{"blob" => String.duplicate("a", 2000)}}
-
-      for extensions <- [%{}, "oops", %{"invalid/entry" => true}, oversized] do
+    test "empty or invalid extensions keep the v1 session token" do
+      for extensions <- [%{}, "oops", %{"invalid/entry" => true}] do
         id = open_session(capabilities: %{extensions: extensions})
 
         assert {:ok, {1, @latest, "legacy-client", "0.4.2"}} =
@@ -373,12 +371,15 @@ defmodule GenMCP.V2511CompatTest do
         {:result, MCP.call_tool_result(text: "ok")}
       end)
 
-      ui = %{"io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]}}
+      extensions = %{
+        "io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]},
+        "example.com/large" => %{"blob" => String.duplicate("a", 2000)}
+      }
 
       session =
         open_session(
           capabilities: %{
-            extensions: Map.put(ui, "invalid/entry", true),
+            extensions: Map.put(extensions, "invalid/entry", true),
             elicitation: %{form: %{}},
             sampling: %{},
             roots: %{listChanged: true}
@@ -391,7 +392,7 @@ defmodule GenMCP.V2511CompatTest do
       )
 
       assert_receive {:capabilities, capabilities}
-      assert capabilities == %MCP.ClientCapabilities{extensions: ui}
+      assert capabilities == %MCP.ClientCapabilities{extensions: extensions}
     end
 
     test "a 2025 progressToken reaches the channel and drives progress notifications" do
