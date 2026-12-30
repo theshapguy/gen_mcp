@@ -404,9 +404,10 @@ defmodule GenMCP.Transport.StreamableHTTP.V2511.Impl do
     session = %{
       protocol_version: negotiated,
       client_name: string_or_nil(Map.get(client_info, "name")),
-      client_version: string_or_nil(Map.get(client_info, "version")),
-      client_extensions: client_extensions(msg.params)
+      client_version: string_or_nil(Map.get(client_info, "version"))
     }
+
+    session = put_client_extensions(session, msg.params)
 
     case SessionController.create(conf.session_controller, session, conn) do
       {:ok, session_id} ->
@@ -430,24 +431,20 @@ defmodule GenMCP.Transport.StreamableHTTP.V2511.Impl do
     %{}
   end
 
-  # Only `capabilities.extensions` crosses the 2025 boundary. Server-initiated
-  # client features (`elicitation`, `sampling`, `roots`) are deliberately left
-  # out: this shim does not serve them or translate 2026 MRTR results, so
-  # forwarding them would mislead handlers that branch on client capabilities.
-  defp client_extensions(%{"capabilities" => %{"extensions" => extensions}})
+  # The shim cannot serve server-initiated features like elicitation.
+  defp put_client_extensions(session, %{"capabilities" => %{"extensions" => extensions}})
        when is_map(extensions) do
-    filtered =
-      for {key, value} <- extensions, is_binary(key) and is_map(value), into: %{} do
-        {key, value}
-      end
+    valid = Map.filter(extensions, fn {key, value} -> is_binary(key) and is_map(value) end)
 
-    if map_size(filtered) != 0 do
-      filtered
+    if map_size(valid) > 0 do
+      Map.put(session, :client_extensions, valid)
+    else
+      session
     end
   end
 
-  defp client_extensions(_params) do
-    nil
+  defp put_client_extensions(session, _params) do
+    session
   end
 
   defp string_or_nil(value) when is_binary(value) do

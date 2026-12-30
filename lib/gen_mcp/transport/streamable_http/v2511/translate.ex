@@ -180,19 +180,12 @@ defmodule GenMCP.Transport.StreamableHTTP.V2511.Translate do
     %MCP.RequestMetaObject{
       "io.modelcontextprotocol/protocolVersion": session.protocol_version,
       "io.modelcontextprotocol/clientInfo": client_info(session),
-      "io.modelcontextprotocol/clientCapabilities": client_capabilities(session),
+      "io.modelcontextprotocol/clientCapabilities": %MCP.ClientCapabilities{
+        extensions: session[:client_extensions]
+      },
       "io.modelcontextprotocol/logLevel": @default_log_level,
       progressToken: progress_token(msg.meta)
     }
-  end
-
-  defp client_capabilities(%{client_extensions: extensions})
-       when is_map(extensions) and map_size(extensions) > 0 do
-    %MCP.ClientCapabilities{extensions: extensions}
-  end
-
-  defp client_capabilities(_session) do
-    %MCP.ClientCapabilities{}
   end
 
   # A progress token is a string or a number in both versions. Anything else is
