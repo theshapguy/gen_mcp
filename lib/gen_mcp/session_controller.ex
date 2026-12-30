@@ -10,11 +10,11 @@ defmodule GenMCP.SessionController do
   subsequent request.
 
   The session is deliberately tiny. It holds only what the server actually reads
-  later: the negotiated protocol version, the client's name and version, and
-  any declared protocol extensions (`capabilities.extensions`), which the
-  transport writes into the `_meta` of the `V2607` request it builds, so
-  `GenMCP.Mux.Channel` carries them to handlers exactly as it would for a 2026
-  request. It is written once at `initialize` and only read afterwards.
+  later: the negotiated protocol version and the client's name and version,
+  plus any declared protocol extensions (`capabilities.extensions`),
+  which the transport writes into the `_meta` of the `V2607` request it builds,
+  so `GenMCP.Mux.Channel` carries them to handlers exactly as it would for a
+  2026 request. It is written once at `initialize` and only read afterwards.
 
   The default controller is `GenMCP.SessionController.Token`, which stores
   nothing server-side. Configure another one on the compat transport with the
@@ -26,9 +26,9 @@ defmodule GenMCP.SessionController do
         tools: [MyApp.AddTool],
         session_controller: {MyApp.RedisSessions, pool: :sessions}
 
-  Implement one when the deployment needs the full `clientInfo` or oversized
-  extension settings kept server-side, or needs real revocation, which a
-  self-contained session id cannot offer.
+  Implement one when the deployment needs the full `clientInfo` and capabilities
+  kept server-side, or needs real revocation, which a self-contained session id
+  cannot offer.
   """
 
   @typedoc """
@@ -156,24 +156,26 @@ defmodule GenMCP.SessionController.Token do
   session is read back under the lifetime it was issued with — changing this
   setting does not retroactively extend or shorten sessions already handed out.
 
-  Deployments that need revocation, or that need the full `clientInfo` or
-  oversized extension payloads server-side, implement their own controller
-  instead.
+  Deployments that need revocation, or that need the full `clientInfo` and
+  client capabilities server-side, implement their own controller instead.
 
   To keep the `Mcp-Session-Id` header small the sealed payload is a pruned
   tuple, not the whole `initialize` params — `clientInfo` is unbounded, since it
-  may carry descriptions and icon data URIs, and `client_extensions` is only
-  sealed into the token when its serialized size fits within 1024 bytes.
+  may carry descriptions and icon data URIs.
+  The token omits extensions whose combined serialized size exceeds 1024 bytes.
   """
 
   @behaviour GenMCP.SessionController
 
   alias GenMCP.Token
 
-  # Keep issuing v1 tokens for sessions without extensions.
+  # Qualifies the token purpose, so a session id can never decrypt as a cursor
+  # or a request state. The leading integer in the payload tags the tuple
+  # layout; later gen_mcp releases have no session ids at all, so this is the
+  # whole versioning story.
   @purpose {:session, "v2511"}
-  @layout_v1 1
-  @layout_v2 2
+  @layout 1
+  @layout_with_extensions 2
   @max_extensions_bytes 1024
 
   # A session spans a whole client conversation, so `GenMCP.Token`'s 20 minute
@@ -199,9 +201,9 @@ defmodule GenMCP.SessionController.Token do
     payload =
       if is_map(extensions) and map_size(extensions) > 0 and
            :erlang.external_size(extensions) <= @max_extensions_bytes do
-        {@layout_v2, protocol_version, client_name, client_version, extensions}
+        {@layout_with_extensions, protocol_version, client_name, client_version, extensions}
       else
-        {@layout_v1, protocol_version, client_name, client_version}
+        {@layout, protocol_version, client_name, client_version}
       end
 
     opts = Keyword.put_new(opts, :max_age, @default_max_age_seconds)
@@ -212,7 +214,7 @@ defmodule GenMCP.SessionController.Token do
   @impl true
   def fetch(session_id, conn, opts) do
     case Token.decrypt(conn, @purpose, session_id, opts) do
-      {:ok, {@layout_v1, protocol_version, client_name, client_version}} ->
+      {:ok, {@layout, protocol_version, client_name, client_version}} ->
         {:ok,
          %{
            protocol_version: protocol_version,
@@ -220,7 +222,7 @@ defmodule GenMCP.SessionController.Token do
            client_version: client_version
          }}
 
-      {:ok, {@layout_v2, protocol_version, client_name, client_version, extensions}} ->
+      {:ok, {@layout_with_extensions, protocol_version, client_name, client_version, extensions}} ->
         {:ok,
          %{
            protocol_version: protocol_version,
