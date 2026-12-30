@@ -404,7 +404,8 @@ defmodule GenMCP.Transport.StreamableHTTP.V2511.Impl do
     session = %{
       protocol_version: negotiated,
       client_name: string_or_nil(Map.get(client_info, "name")),
-      client_version: string_or_nil(Map.get(client_info, "version"))
+      client_version: string_or_nil(Map.get(client_info, "version")),
+      client_extensions: client_extensions(msg.params)
     }
 
     case SessionController.create(conf.session_controller, session, conn) do
@@ -427,6 +428,26 @@ defmodule GenMCP.Transport.StreamableHTTP.V2511.Impl do
 
   defp client_info(_params) do
     %{}
+  end
+
+  # Only `capabilities.extensions` crosses the 2025 boundary. Server-initiated
+  # client features (`elicitation`, `sampling`, `roots`) are deliberately left
+  # out: this shim does not serve them or translate 2026 MRTR results, so
+  # forwarding them would mislead handlers that branch on client capabilities.
+  defp client_extensions(%{"capabilities" => %{"extensions" => extensions}})
+       when is_map(extensions) do
+    filtered =
+      for {key, value} <- extensions, is_binary(key) and is_map(value), into: %{} do
+        {key, value}
+      end
+
+    if map_size(filtered) != 0 do
+      filtered
+    end
+  end
+
+  defp client_extensions(_params) do
+    nil
   end
 
   defp string_or_nil(value) when is_binary(value) do

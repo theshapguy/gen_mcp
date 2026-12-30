@@ -61,7 +61,7 @@ defmodule GenMCP.V2511CompatTest do
           method: "initialize",
           params: %{
             protocolVersion: Keyword.get(opts, :version, @latest),
-            capabilities: %{},
+            capabilities: Keyword.get(opts, :capabilities, %{}),
             clientInfo: %{name: "legacy-client", version: "0.4.2"}
           }
         },
@@ -261,6 +261,56 @@ defmodule GenMCP.V2511CompatTest do
       assert {:ok, ^session} = SessionController.fetch(default, id, conn)
     end
 
+    test "client_extensions round-trips through the default token controller" do
+      conn = Plug.Conn.put_private(Plug.Test.conn(:post, "/"), :phoenix_endpoint, @endpoint)
+
+      extensions = %{
+        "io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]}
+      }
+
+      session = %{
+        protocol_version: @latest,
+        client_name: "c",
+        client_version: "1",
+        client_extensions: extensions
+      }
+
+      default = SessionController.expand(SessionController.Token)
+
+      assert {:ok, id} = SessionController.create(default, session, conn)
+      assert {:ok, ^session} = SessionController.fetch(default, id, conn)
+    end
+
+    test "oversized client_extensions are omitted from the token to keep the header bounded" do
+      conn = Plug.Conn.put_private(Plug.Test.conn(:post, "/"), :phoenix_endpoint, @endpoint)
+      oversized = %{"example.com/huge" => %{"blob" => String.duplicate("a", 2000)}}
+
+      session = %{
+        protocol_version: @latest,
+        client_name: "c",
+        client_version: "1",
+        client_extensions: oversized
+      }
+
+      default = SessionController.expand(SessionController.Token)
+
+      assert {:ok, id} = SessionController.create(default, session, conn)
+
+      assert {:ok, %{protocol_version: @latest, client_name: "c", client_version: "1"} = fetched} =
+               SessionController.fetch(default, id, conn)
+
+      refute Map.has_key?(fetched, :client_extensions)
+    end
+
+    test "v1 layout session tokens remain readable after adding v2 layout" do
+      conn = Plug.Conn.put_private(Plug.Test.conn(:post, "/"), :phoenix_endpoint, @endpoint)
+      v1_token = Token.encrypt(conn, {:session, "v2511"}, {1, @latest, "c", "1"})
+      default = SessionController.expand(SessionController.Token)
+
+      assert {:ok, %{protocol_version: @latest, client_name: "c", client_version: "1"}} =
+               SessionController.fetch(default, v1_token, conn)
+    end
+
     test "accepts DELETE as a no-op" do
       session = open_session()
 
@@ -343,6 +393,112 @@ defmodule GenMCP.V2511CompatTest do
       assert %Channel{meta: meta} = channel
       assert %MCP.Implementation{name: "legacy-client", version: "0.4.2"} = meta.client_info
       assert meta.protocol_version == "2025-06-18"
+    end
+
+    test "client capabilities.extensions from initialize reach the tool on channel.meta" do
+      test_pid = self()
+
+      stub_tool("Apps", fn _req, channel, _arg ->
+        send(test_pid, {:tool_called, channel})
+        {:result, MCP.call_tool_result(text: "ok")}
+      end)
+
+      ui_ext = %{"io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]}}
+      session = open_session(capabilities: %{"extensions" => ui_ext})
+
+      post(
+        %{jsonrpc: "2.0", id: 3, method: "tools/call", params: %{name: "Apps", arguments: %{}}},
+        session: session
+      )
+
+      assert_receive {:tool_called, %Channel{meta: meta}}
+      assert %MCP.ClientCapabilities{extensions: ^ui_ext} = meta.client_capabilities
+    end
+
+    test "only capabilities.extensions is forwarded; elicitation, sampling and roots stay nil" do
+      test_pid = self()
+
+      stub_tool("Caps", fn _req, channel, _arg ->
+        send(test_pid, {:tool_called, channel})
+        {:result, MCP.call_tool_result(text: "ok")}
+      end)
+
+      ui_ext = %{"io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]}}
+
+      session =
+        open_session(
+          capabilities: %{
+            "elicitation" => %{"form" => %{}, "url" => %{}},
+            "sampling" => %{},
+            "roots" => %{"listChanged" => true},
+            "extensions" => ui_ext
+          }
+        )
+
+      post(
+        %{jsonrpc: "2.0", id: 3, method: "tools/call", params: %{name: "Caps", arguments: %{}}},
+        session: session
+      )
+
+      assert_receive {:tool_called, %Channel{meta: meta}}
+
+      assert %MCP.ClientCapabilities{
+               extensions: ^ui_ext,
+               elicitation: nil,
+               sampling: nil,
+               roots: nil
+             } = meta.client_capabilities
+    end
+
+    test "malformed capabilities.extensions entries are ignored" do
+      test_pid = self()
+
+      stub_tool("Caps", fn _req, channel, _arg ->
+        send(test_pid, {:tool_called, channel})
+        {:result, MCP.call_tool_result(text: "ok")}
+      end)
+
+      session =
+        open_session(
+          capabilities: %{
+            "extensions" => %{
+              "io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]},
+              "invalid/not-a-map" => true
+            }
+          }
+        )
+
+      post(
+        %{jsonrpc: "2.0", id: 3, method: "tools/call", params: %{name: "Caps", arguments: %{}}},
+        session: session
+      )
+
+      assert_receive {:tool_called, %Channel{meta: meta}}
+
+      assert %MCP.ClientCapabilities{
+               extensions: %{
+                 "io.modelcontextprotocol/ui" => %{"mimeTypes" => ["text/html;profile=mcp-app"]}
+               }
+             } = meta.client_capabilities
+    end
+
+    test "non-object capabilities.extensions is ignored instead of failing initialize" do
+      test_pid = self()
+
+      stub_tool("Caps", fn _req, channel, _arg ->
+        send(test_pid, {:tool_called, channel})
+        {:result, MCP.call_tool_result(text: "ok")}
+      end)
+
+      session = open_session(capabilities: %{"extensions" => "oops"})
+
+      post(
+        %{jsonrpc: "2.0", id: 3, method: "tools/call", params: %{name: "Caps", arguments: %{}}},
+        session: session
+      )
+
+      assert_receive {:tool_called, %Channel{meta: meta}}
+      assert %MCP.ClientCapabilities{extensions: nil} = meta.client_capabilities
     end
 
     test "a 2025 progressToken reaches the channel and drives progress notifications" do

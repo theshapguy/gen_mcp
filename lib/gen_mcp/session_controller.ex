@@ -10,10 +10,11 @@ defmodule GenMCP.SessionController do
   subsequent request.
 
   The session is deliberately tiny. It holds only what the server actually reads
-  later: the negotiated protocol version and the client's name and version,
-  which the transport writes into the `_meta` of the `V2607` request it builds,
-  so `GenMCP.Mux.Channel` carries them to handlers exactly as it would for a
-  2026 request. It is written once at `initialize` and only read afterwards.
+  later: the negotiated protocol version, the client's name and version, and
+  any declared protocol extensions (`capabilities.extensions`), which the
+  transport writes into the `_meta` of the `V2607` request it builds, so
+  `GenMCP.Mux.Channel` carries them to handlers exactly as it would for a 2026
+  request. It is written once at `initialize` and only read afterwards.
 
   The default controller is `GenMCP.SessionController.Token`, which stores
   nothing server-side. Configure another one on the compat transport with the
@@ -25,18 +26,19 @@ defmodule GenMCP.SessionController do
         tools: [MyApp.AddTool],
         session_controller: {MyApp.RedisSessions, pool: :sessions}
 
-  Implement one when the deployment needs the full `clientInfo` and capabilities
-  kept server-side, or needs real revocation, which a self-contained session id
-  cannot offer.
+  Implement one when the deployment needs the full `clientInfo` or oversized
+  extension settings kept server-side, or needs real revocation, which a
+  self-contained session id cannot offer.
   """
 
   @typedoc """
   The client data a session carries across requests.
   """
   @type session :: %{
-          protocol_version: binary,
-          client_name: binary | nil,
-          client_version: binary | nil
+          required(:protocol_version) => binary,
+          required(:client_name) => binary | nil,
+          required(:client_version) => binary | nil,
+          optional(:client_extensions) => %{optional(binary) => map} | nil
         }
 
   @type session_id :: binary
@@ -154,12 +156,14 @@ defmodule GenMCP.SessionController.Token do
   session is read back under the lifetime it was issued with — changing this
   setting does not retroactively extend or shorten sessions already handed out.
 
-  Deployments that need revocation, or that need the full `clientInfo` and
-  client capabilities server-side, implement their own controller instead.
+  Deployments that need revocation, or that need the full `clientInfo` or
+  oversized extension payloads server-side, implement their own controller
+  instead.
 
   To keep the `Mcp-Session-Id` header small the sealed payload is a pruned
   tuple, not the whole `initialize` params — `clientInfo` is unbounded, since it
-  may carry descriptions and icon data URIs.
+  may carry descriptions and icon data URIs, and `client_extensions` is only
+  sealed into the token when its serialized size fits within 1024 bytes.
   """
 
   @behaviour GenMCP.SessionController
@@ -171,7 +175,12 @@ defmodule GenMCP.SessionController.Token do
   # layout; later gen_mcp releases have no session ids at all, so this is the
   # whole versioning story.
   @purpose {:session, "v2511"}
-  @layout 1
+  @layout_v1 1
+  @layout_v2 2
+
+  # Caps how much client-supplied `capabilities.extensions` data may ride inside
+  # the `Mcp-Session-Id` header, keeping the token well below proxy header limits.
+  @max_extensions_bytes 1024
 
   # A session spans a whole client conversation, so `GenMCP.Token`'s 20 minute
   # default — sized for a pagination cursor replayed within one listing — would
@@ -191,7 +200,15 @@ defmodule GenMCP.SessionController.Token do
       client_version: client_version
     } = session
 
-    payload = {@layout, protocol_version, client_name, client_version}
+    payload =
+      case sealable_extensions(session) do
+        nil ->
+          {@layout_v1, protocol_version, client_name, client_version}
+
+        extensions ->
+          {@layout_v2, protocol_version, client_name, client_version, extensions}
+      end
+
     opts = Keyword.put_new(opts, :max_age, @default_max_age_seconds)
 
     {:ok, Token.encrypt(conn, @purpose, payload, opts)}
@@ -200,7 +217,7 @@ defmodule GenMCP.SessionController.Token do
   @impl true
   def fetch(session_id, conn, opts) do
     case Token.decrypt(conn, @purpose, session_id, opts) do
-      {:ok, {@layout, protocol_version, client_name, client_version}} ->
+      {:ok, {@layout_v1, protocol_version, client_name, client_version}} ->
         {:ok,
          %{
            protocol_version: protocol_version,
@@ -208,12 +225,32 @@ defmodule GenMCP.SessionController.Token do
            client_version: client_version
          }}
 
-      # A well-formed token whose payload is not the layout this release mints.
+      {:ok, {@layout_v2, protocol_version, client_name, client_version, extensions}} ->
+        {:ok,
+         %{
+           protocol_version: protocol_version,
+           client_name: client_name,
+           client_version: client_version,
+           client_extensions: extensions
+         }}
+
+      # A well-formed token whose payload is not a layout this release mints.
       {:ok, _} ->
         {:error, :invalid}
 
       {:error, _} = err ->
         err
     end
+  end
+
+  defp sealable_extensions(%{client_extensions: extensions})
+       when is_map(extensions) and map_size(extensions) > 0 do
+    if byte_size(:erlang.term_to_binary(extensions)) <= @max_extensions_bytes do
+      extensions
+    end
+  end
+
+  defp sealable_extensions(_session) do
+    nil
   end
 end
